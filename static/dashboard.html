@@ -380,11 +380,13 @@
                 <thead class="border-b border-[#1e2330] text-gray-400 bg-[#0b0e14]">
                   <tr>
                     <th class="px-4 py-3 font-medium">Time</th>
+                    <th class="px-4 py-3 font-medium">Country</th>
                     <th class="px-4 py-3 font-medium">Model</th>
                     <th class="px-4 py-3 font-medium">Backend</th>
                     <th class="px-4 py-3 font-medium">Status</th>
                     <th class="px-4 py-3 font-medium">Latency</th>
                     <th class="px-4 py-3 font-medium">Tokens</th>
+                    <th class="px-4 py-3 font-medium">Prompt</th>
                     <th class="px-4 py-3 font-medium">Key</th>
                   </tr>
                 </thead>
@@ -654,26 +656,48 @@ print(resp.choices[0].message.content)`;
     const { activity } = await res.json();
     const tbody = document.getElementById('activity-tbody');
     if (!activity.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-6 text-center text-gray-500">No requests logged yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="px-4 py-6 text-center text-gray-500">No requests logged yet.</td></tr>';
       return;
     }
     tbody.innerHTML = activity.map(a => {
       const dt = new Date(a.created_at * 1000).toLocaleTimeString();
       const ok = a.status_code >= 200 && a.status_code < 300;
+      const preview = (a.prompt_text || '').replace(/\s+/g, ' ').slice(0, 48);
       return `
-        <tr class="hover:bg-[#131722]">
+        <tr onclick="toggleLogDetail(${a.id})" class="cursor-pointer hover:bg-[#131722]">
           <td class="px-4 py-2.5 text-gray-400 whitespace-nowrap">${dt}</td>
+          <td class="px-4 py-2.5 font-mono text-gray-300">${escapeHtml(a.country || '—')}</td>
           <td class="px-4 py-2.5 font-mono text-white">${escapeHtml(a.model)}</td>
           <td class="px-4 py-2.5">
             <span class="rounded px-2 py-0.5 text-[11px] font-mono ${a.backend === 'nvidia' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-yellow-500/15 text-yellow-300'}">${escapeHtml(a.backend)}</span>
           </td>
           <td class="px-4 py-2.5 tabular-nums ${ok ? 'text-emerald-400' : 'text-red-400'}">${a.status_code}</td>
           <td class="px-4 py-2.5 tabular-nums text-gray-300">${a.latency_ms} ms</td>
-          <td class="px-4 py-2.5 tabular-nums text-gray-300">${formatNum(a.total_tokens)}</td>
+          <td class="px-4 py-2.5 tabular-nums text-gray-300" title="Prompt: ${a.prompt_tokens} / Completion: ${a.completion_tokens}">${formatNum(a.total_tokens)}</td>
+          <td class="px-4 py-2.5 text-gray-400 max-w-[220px] truncate">${escapeHtml(preview || '—')}</td>
           <td class="px-4 py-2.5 text-gray-400">${escapeHtml(a.key_name)}</td>
+        </tr>
+        <tr id="log-detail-${a.id}" class="hidden bg-[#090b10]">
+          <td colspan="9" class="px-4 py-3 space-y-2">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+              <div class="rounded-lg border border-[#1e2330] bg-[#0f1219] p-3">
+                <div class="text-gray-400 font-medium mb-1">Prompt (${formatNum(a.prompt_tokens)} tok) • IP: ${escapeHtml(a.client_ip || '—')}</div>
+                <pre class="whitespace-pre-wrap font-mono text-gray-200 max-h-48 overflow-y-auto">${escapeHtml(a.prompt_text || '—')}</pre>
+              </div>
+              <div class="rounded-lg border border-[#1e2330] bg-[#0f1219] p-3">
+                <div class="text-gray-400 font-medium mb-1">Response (${formatNum(a.completion_tokens)} tok)</div>
+                <pre class="whitespace-pre-wrap font-mono text-gray-200 max-h-48 overflow-y-auto">${escapeHtml(a.response_text || '—')}</pre>
+              </div>
+            </div>
+          </td>
         </tr>
       `;
     }).join('');
+  }
+
+  function toggleLogDetail(id) {
+    const row = document.getElementById(`log-detail-${id}`);
+    if (row) row.classList.toggle('hidden');
   }
 
   async function runPlayground() {

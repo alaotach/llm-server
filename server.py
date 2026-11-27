@@ -179,6 +179,100 @@ def _make_receive(body_bytes: bytes):
     return receive
 
 
+_COUNTRY_CACHE: dict[str, str] = {}
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Extract client IP from proxy headers or socket address."""
+    for header in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+        val = request.headers.get(header)
+        if val:
+            return val.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+async def _resolve_country(request: Request, client_ip: str) -> str:
+    """Resolve 2-letter country code or name from CDN headers or cached IP lookup."""
+    for header in ("cf-ipcountry", "cloudfront-viewer-country", "x-country-code"):
+        val = request.headers.get(header)
+        if val and val.upper() not in ("XX", "T1"):
+            return val.upper()
+    if not client_ip or client_ip.startswith(("127.", "10.", "192.168.", "::1", "testclient")):
+        return "LOCAL"
+    if client_ip in _COUNTRY_CACHE:
+        return _COUNTRY_CACHE[client_ip]
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(f"http://ip-api.com/json/{client_ip}?fields=countryCode")
+        if resp.status_code == 200:
+            code = resp.json().get("countryCode") or ""
+            if code:
+                _COUNTRY_CACHE[client_ip] = code
+                return code
+    except httpx.HTTPError:
+        pass
+    return ""
+
+
+def _extract_prompt_text(messages: Any) -> str:
+    """Extract readable prompt text from OpenAI messages list."""
+    if not isinstance(messages, list):
+        return ""
+    parts: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            text_bits = []
+            for item in content:
+                if isinstance(item, dict):
+                    if item.get("type") == "text":
+                        text_bits.append(str(item.get("text", "")))
+                    elif item.get("type") == "image_url":
+                        text_bits.append("[image]")
+            content_str = " ".join(b for b in text_bits if b)
+        else:
+            content_str = str(content or "")
+        if content_str:
+            parts.append(f"{role}: {content_str}")
+    return "\n".join(parts)
+
+
+def _estimate_tokens(text: str) -> int:
+    """Fallback token estimator (~4 chars/token) when provider omits usage."""
+    return max(1, len(text) // 4) if text else 0
+
+
+def _parse_sse_metrics(raw_bytes: bytes) -> tuple[str, dict[str, int]]:
+    """Extract assistant response text and token usage from buffered SSE bytes."""
+    text_parts: list[str] = []
+    usage: dict[str, int] = {}
+    for line in raw_bytes.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith("data: "):
+            continue
+        data_str = line[6:].strip()
+        if not data_str or data_str == "[DONE]":
+            continue
+        try:
+            obj = json.loads(data_str)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj.get("usage"), dict):
+            u = obj["usage"]
+            usage = {
+                "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                "completion_tokens": int(u.get("completion_tokens") or 0),
+                "total_tokens": int(u.get("total_tokens") or 0),
+            }
+        for choice in obj.get("choices") or []:
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                text_parts.append(str(delta["content"]))
+    return "".join(text_parts), usage
+
+
 def _resolve_nvidia_model(requested_model: str, default_model: str) -> str:
     """Map generic/alias models to the configured NVIDIA default model."""
     if not requested_model or requested_model in ("app-default", "openclaw", "auto"):
@@ -286,11 +380,16 @@ def build_app():
 
         requested_model = str(payload.get("model", "app-default"))
         is_stream = bool(payload.get("stream", False))
+        client_ip = _extract_client_ip(request)
+        country = await _resolve_country(request, client_ip)
+        prompt_text = _extract_prompt_text(payload.get("messages"))
 
         if nvidia_api_key and await nvidia_limiter.acquire():
             nvidia_model = _resolve_nvidia_model(requested_model, nvidia_default_model)
             nvidia_payload = dict(payload)
             nvidia_payload["model"] = nvidia_model
+            if is_stream and "stream_options" not in nvidia_payload:
+                nvidia_payload["stream_options"] = {"include_usage": True}
             headers = {
                 "Authorization": f"Bearer {nvidia_api_key}",
                 "Content-Type": "application/json",
@@ -305,21 +404,35 @@ def build_app():
                     )
                     upstream = await client.send(req, stream=True)
                     if upstream.status_code == 200:
+                        sse_chunks: list[bytes] = []
+
                         async def stream_and_close():
                             try:
                                 async for chunk in upstream.aiter_bytes():
+                                    sse_chunks.append(chunk)
                                     yield chunk
                             finally:
                                 await upstream.aclose()
                                 await client.aclose()
+                                resp_text, usage = _parse_sse_metrics(b"".join(sse_chunks))
+                                p_tok = usage.get("prompt_tokens") or _estimate_tokens(prompt_text)
+                                c_tok = usage.get("completion_tokens") or _estimate_tokens(resp_text)
+                                t_tok = usage.get("total_tokens") or (p_tok + c_tok)
                                 store.record_request(
                                     model=nvidia_model,
                                     backend="nvidia",
                                     status_code=200,
                                     latency_ms=round((time.monotonic() - t0) * 1000),
+                                    prompt_tokens=p_tok,
+                                    completion_tokens=c_tok,
+                                    total_tokens=t_tok,
                                     key_id=key_id,
                                     key_name=key_name,
                                     stream=True,
+                                    country=country,
+                                    client_ip=client_ip,
+                                    prompt_text=prompt_text,
+                                    response_text=resp_text,
                                 )
 
                         return StreamingResponse(
@@ -342,21 +455,36 @@ def build_app():
                         )
                     if upstream.status_code == 200:
                         usage = {}
+                        resp_text = ""
                         try:
-                            usage = upstream.json().get("usage") or {}
+                            up_json = upstream.json()
+                            usage = up_json.get("usage") or {}
+                            resp_text = str(
+                                (up_json.get("choices") or [{}])[0]
+                                .get("message", {})
+                                .get("content")
+                                or ""
+                            )
                         except Exception:
                             pass
+                        p_tok = int(usage.get("prompt_tokens") or 0) or _estimate_tokens(prompt_text)
+                        c_tok = int(usage.get("completion_tokens") or 0) or _estimate_tokens(resp_text)
+                        t_tok = int(usage.get("total_tokens") or 0) or (p_tok + c_tok)
                         store.record_request(
                             model=nvidia_model,
                             backend="nvidia",
                             status_code=200,
                             latency_ms=round((time.monotonic() - t0) * 1000),
-                            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                            completion_tokens=int(usage.get("completion_tokens") or 0),
-                            total_tokens=int(usage.get("total_tokens") or 0),
+                            prompt_tokens=p_tok,
+                            completion_tokens=c_tok,
+                            total_tokens=t_tok,
                             key_id=key_id,
                             key_name=key_name,
                             stream=False,
+                            country=country,
+                            client_ip=client_ip,
+                            prompt_text=prompt_text,
+                            response_text=resp_text,
                         )
                         return Response(
                             content=upstream.content,
@@ -380,23 +508,74 @@ def build_app():
         fallback_request = Request(request.scope, receive=_make_receive(fallback_bytes))
         response = await orig_chat_handler(fallback_request)
         response.headers["X-LLM-Backend"] = "g4f-fallback"
+
+        if is_stream and hasattr(response, "body_iterator"):
+            fb_chunks: list[bytes] = []
+            orig_iter = response.body_iterator
+
+            async def tee_g4f_stream():
+                try:
+                    async for chunk in orig_iter:
+                        b = chunk if isinstance(chunk, bytes) else chunk.encode("utf-8", errors="replace")
+                        fb_chunks.append(b)
+                        yield chunk
+                finally:
+                    resp_text, usage = _parse_sse_metrics(b"".join(fb_chunks))
+                    p_tok = usage.get("prompt_tokens") or _estimate_tokens(prompt_text)
+                    c_tok = usage.get("completion_tokens") or _estimate_tokens(resp_text)
+                    t_tok = usage.get("total_tokens") or (p_tok + c_tok)
+                    store.record_request(
+                        model=fb_model,
+                        backend="g4f-fallback",
+                        status_code=response.status_code,
+                        latency_ms=round((time.monotonic() - t0) * 1000),
+                        prompt_tokens=p_tok,
+                        completion_tokens=c_tok,
+                        total_tokens=t_tok,
+                        key_id=key_id,
+                        key_name=key_name,
+                        stream=True,
+                        country=country,
+                        client_ip=client_ip,
+                        prompt_text=prompt_text,
+                        response_text=resp_text,
+                    )
+
+            response.body_iterator = tee_g4f_stream()
+            return response
+
         usage = {}
-        if not is_stream and hasattr(response, "body"):
+        resp_text = ""
+        if hasattr(response, "body"):
             try:
-                usage = json.loads(response.body).get("usage") or {}
+                fb_json = json.loads(response.body)
+                usage = fb_json.get("usage") or {}
+                resp_text = str(
+                    (fb_json.get("choices") or [{}])[0]
+                    .get("message", {})
+                    .get("content")
+                    or ""
+                )
             except Exception:
                 pass
+        p_tok = int(usage.get("prompt_tokens") or 0) or _estimate_tokens(prompt_text)
+        c_tok = int(usage.get("completion_tokens") or 0) or _estimate_tokens(resp_text)
+        t_tok = int(usage.get("total_tokens") or 0) or (p_tok + c_tok)
         store.record_request(
             model=fb_model,
             backend="g4f-fallback",
             status_code=response.status_code,
             latency_ms=round((time.monotonic() - t0) * 1000),
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            total_tokens=int(usage.get("total_tokens") or 0),
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            total_tokens=t_tok,
             key_id=key_id,
             key_name=key_name,
-            stream=is_stream,
+            stream=False,
+            country=country,
+            client_ip=client_ip,
+            prompt_text=prompt_text,
+            response_text=resp_text,
         )
         return response
 

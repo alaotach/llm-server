@@ -52,12 +52,29 @@ class GatewayStore:
                     completion_tokens INTEGER NOT NULL DEFAULT 0,
                     total_tokens INTEGER NOT NULL DEFAULT 0,
                     key_name TEXT NOT NULL DEFAULT 'master',
-                    stream INTEGER NOT NULL DEFAULT 0
+                    stream INTEGER NOT NULL DEFAULT 0,
+                    country TEXT NOT NULL DEFAULT '',
+                    client_ip TEXT NOT NULL DEFAULT '',
+                    prompt_text TEXT NOT NULL DEFAULT '',
+                    response_text TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_logs_created_at ON request_logs(created_at DESC);
                 """
             )
+            # Safe migration for existing databases
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(request_logs)").fetchall()
+            }
+            for col, ddl in [
+                ("country", "TEXT NOT NULL DEFAULT ''"),
+                ("client_ip", "TEXT NOT NULL DEFAULT ''"),
+                ("prompt_text", "TEXT NOT NULL DEFAULT ''"),
+                ("response_text", "TEXT NOT NULL DEFAULT ''"),
+            ]:
+                if col not in existing_cols:
+                    conn.execute(f"ALTER TABLE request_logs ADD COLUMN {col} {ddl}")
 
     @staticmethod
     def _hash_key(raw_key: str) -> str:
@@ -157,6 +174,10 @@ class GatewayStore:
         key_id: str | None = None,
         key_name: str = "master",
         stream: bool = False,
+        country: str = "",
+        client_ip: str = "",
+        prompt_text: str = "",
+        response_text: str = "",
     ) -> None:
         """Record a completed request and update per-key usage counters."""
         now = time.time()
@@ -168,9 +189,10 @@ class GatewayStore:
                 """
                 INSERT INTO request_logs (
                     created_at, model, backend, status_code, latency_ms,
-                    prompt_tokens, completion_tokens, total_tokens, key_name, stream
+                    prompt_tokens, completion_tokens, total_tokens, key_name,
+                    stream, country, client_ip, prompt_text, response_text
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now,
@@ -183,6 +205,10 @@ class GatewayStore:
                     total_tokens,
                     key_name,
                     1 if stream else 0,
+                    country[:64],
+                    client_ip[:64],
+                    prompt_text[:4000],
+                    response_text[:4000],
                 ),
             )
             if key_id:
@@ -225,7 +251,8 @@ class GatewayStore:
             rows = conn.execute(
                 """
                 SELECT id, created_at, model, backend, status_code, latency_ms,
-                       prompt_tokens, completion_tokens, total_tokens, key_name, stream
+                       prompt_tokens, completion_tokens, total_tokens, key_name,
+                       stream, country, client_ip, prompt_text, response_text
                 FROM request_logs
                 ORDER BY id DESC
                 LIMIT ?
@@ -245,6 +272,10 @@ class GatewayStore:
                 "total_tokens": r["total_tokens"],
                 "key_name": r["key_name"],
                 "stream": bool(r["stream"]),
+                "country": r["country"],
+                "client_ip": r["client_ip"],
+                "prompt_text": r["prompt_text"],
+                "response_text": r["response_text"],
             }
             for r in rows
         ]
