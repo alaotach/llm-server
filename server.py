@@ -7,6 +7,7 @@ Fallback: gpt4free (g4f) with config.yaml multi-provider routing.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -285,6 +286,52 @@ def _has_multimodal_content(messages: Any) -> bool:
     return False
 
 
+async def _inline_remote_images(messages: Any) -> Any:
+    """Download http(s) image_url entries server-side and inline as base64 data URIs.
+
+    Prevents NVIDIA NIM 422 ('media could not be downloaded') when image hosts
+    block NVIDIA's datacenter IPs or require a standard User-Agent.
+    """
+    if not isinstance(messages, list):
+        return messages
+
+    new_messages = []
+    async with httpx.AsyncClient(
+        timeout=10.0,
+        follow_redirects=True,
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+    ) as client:
+        for msg in messages:
+            if not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
+                new_messages.append(msg)
+                continue
+            new_parts = []
+            for item in msg["content"]:
+                if (
+                    isinstance(item, dict)
+                    and item.get("type") == "image_url"
+                    and isinstance(item.get("image_url"), dict)
+                ):
+                    url = str(item["image_url"].get("url") or "")
+                    if url.startswith(("http://", "https://")):
+                        try:
+                            resp = await client.get(url)
+                            if resp.status_code == 200 and len(resp.content) <= 10 * 1024 * 1024:
+                                ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip()
+                                if not ctype.startswith("image/"):
+                                    ctype = "image/jpeg"
+                                b64 = base64.b64encode(resp.content).decode("ascii")
+                                item = {
+                                    **item,
+                                    "image_url": {**item["image_url"], "url": f"data:{ctype};base64,{b64}"},
+                                }
+                        except httpx.HTTPError as exc:
+                            logger.warning("Failed to prefetch image %s: %s", url[:120], exc)
+                new_parts.append(item)
+            new_messages.append({**msg, "content": new_parts})
+    return new_messages
+
+
 def _resolve_nvidia_model(
     requested_model: str,
     default_model: str,
@@ -416,6 +463,10 @@ def build_app():
             )
             nvidia_payload = dict(payload)
             nvidia_payload["model"] = nvidia_model
+            if is_multimodal:
+                nvidia_payload["messages"] = await _inline_remote_images(
+                    nvidia_payload.get("messages")
+                )
             if is_stream and "stream_options" not in nvidia_payload:
                 nvidia_payload["stream_options"] = {"include_usage": True}
             headers = {
