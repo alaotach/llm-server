@@ -273,10 +273,29 @@ def _parse_sse_metrics(raw_bytes: bytes) -> tuple[str, dict[str, int]]:
     return "".join(text_parts), usage
 
 
-def _resolve_nvidia_model(requested_model: str, default_model: str) -> str:
-    """Map generic/alias models to the configured NVIDIA default model."""
+def _has_multimodal_content(messages: Any) -> bool:
+    """Return True if any message contains image_url/multimodal content parts."""
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+            for item in msg["content"]:
+                if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
+                    return True
+    return False
+
+
+def _resolve_nvidia_model(
+    requested_model: str,
+    default_model: str,
+    vision_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    is_multimodal: bool = False,
+) -> str:
+    """Map generic/alias models to NVIDIA text or vision model."""
     if not requested_model or requested_model in ("app-default", "openclaw", "auto"):
-        return default_model
+        return vision_model if is_multimodal else default_model
+    if is_multimodal and requested_model == default_model:
+        return vision_model
     return requested_model
 
 
@@ -307,6 +326,9 @@ def build_app():
     ).rstrip("/")
     nvidia_default_model = os.environ.get(
         "NVIDIA_DEFAULT_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"
+    )
+    nvidia_vision_model = os.environ.get(
+        "NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"
     )
     nvidia_rpm_limit = int(os.environ.get("NVIDIA_RPM_LIMIT", "40"))
     g4f_fallback_model = os.environ.get("G4F_FALLBACK_MODEL", "app-default")
@@ -380,12 +402,18 @@ def build_app():
 
         requested_model = str(payload.get("model", "app-default"))
         is_stream = bool(payload.get("stream", False))
+        is_multimodal = _has_multimodal_content(payload.get("messages"))
         client_ip = _extract_client_ip(request)
         country = await _resolve_country(request, client_ip)
         prompt_text = _extract_prompt_text(payload.get("messages"))
 
         if nvidia_api_key and await nvidia_limiter.acquire():
-            nvidia_model = _resolve_nvidia_model(requested_model, nvidia_default_model)
+            nvidia_model = _resolve_nvidia_model(
+                requested_model,
+                nvidia_default_model,
+                vision_model=nvidia_vision_model,
+                is_multimodal=is_multimodal,
+            )
             nvidia_payload = dict(payload)
             nvidia_payload["model"] = nvidia_model
             if is_stream and "stream_options" not in nvidia_payload:
