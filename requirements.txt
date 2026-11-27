@@ -1,0 +1,4 @@
+g4f[api]>=8.9.4
+pyyaml>=6.0
+python-dotenv>=1.0
+httpx>=0.27

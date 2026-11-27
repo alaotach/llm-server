@@ -1,0 +1,21 @@
+services:
+  llm-server:
+    build: .
+    container_name: g4f-llm-server
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      G4F_COOKIES_DIR: "/app/cookies"
+    volumes:
+      - ./cookies:/app/cookies
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

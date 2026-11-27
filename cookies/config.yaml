@@ -1,0 +1,34 @@
+# Custom model routing for gpt4free (g4f)
+# Placed in G4F_COOKIES_DIR (default: ~/.g4f/cookies locally, /app/cookies in Docker)
+#
+# Note on routing:
+# - Sending model: "app-default" or "openclaw" uses the fallback chain below.
+# - Sending any standard model name (e.g. "gpt-4.1", "gpt-4o", "auto") bypasses
+#   config.yaml and lets g4f's built-in AnyProvider auto-route across all providers.
+
+models:
+  - name: "app-default"
+    providers:
+      - provider: "GithubCopilot"
+        model: "gpt-4.1"
+        condition: "error_count < 3"
+      - provider: "GithubCopilot"
+        model: "gpt-4o"
+        condition: "error_count < 3"
+      - provider: "DeepInfra"
+        model: "meta-llama/Llama-3.3-70B-Instruct"
+        condition: "error_count < 3"
+      - provider: "Yqcloud"
+        model: "gpt-4"
+        condition: "error_count < 3"
+
+  - name: "openclaw"
+    providers:
+      - provider: "GithubCopilot"
+        model: "gpt-4.1"
+        condition: "error_count < 3"
+      - provider: "DeepInfra"
+        model: "meta-llama/Llama-3.3-70B-Instruct"
+        condition: "error_count < 3"
+      - provider: "Yqcloud"
+        model: "gpt-4"

@@ -1,0 +1,404 @@
+"""Production-ready OpenAI-compatible LLM server.
+
+Primary: NVIDIA NIM API (40 RPM sliding-window rate limiter).
+Fallback: gpt4free (g4f) with config.yaml multi-provider routing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+# Load environment variables from .env before importing g4f modules
+load_dotenv()
+
+import httpx
+import uvicorn
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+
+import g4f.debug
+from g4f.api import create_app
+from g4f.config import AppConfig
+from g4f.cookies import CookiesConfig, read_cookie_files
+
+logger = logging.getLogger("llm_server")
+
+CURATED_NVIDIA_MODELS = [
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "minimaxai/minimax-m3.1-flash",
+    "mistralai/mistral-large-4-1t-a52b",
+    "z-ai/glm-5.3-flash",
+    "moonshotai/kimi-k3.1-pro",
+]
+
+
+class SlidingWindowRateLimiter:
+    """In-memory sliding-window RPM limiter for NVIDIA NIM API."""
+
+    def __init__(self, max_requests: int, window_seconds: float = 60.0) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._timestamps: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    def _evict_expired(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        while self._timestamps and self._timestamps[0] <= cutoff:
+            self._timestamps.popleft()
+
+    async def acquire(self) -> bool:
+        """Return True and record a slot if under RPM limit, else False."""
+        if self.max_requests <= 0:
+            return False
+        async with self._lock:
+            now = time.monotonic()
+            self._evict_expired(now)
+            if len(self._timestamps) >= self.max_requests:
+                return False
+            self._timestamps.append(now)
+            return True
+
+    def current_usage(self) -> int:
+        """Return number of requests made in the active 60-second window."""
+        self._evict_expired(time.monotonic())
+        return len(self._timestamps)
+
+
+def configure_server() -> None:
+    """Apply environment configuration for g4f and cookies/config.yaml routing."""
+    base_dir = Path(__file__).resolve().parent
+    env_cookies_dir = os.environ.get("G4F_COOKIES_DIR")
+    if env_cookies_dir:
+        cookies_dir = Path(env_cookies_dir).resolve()
+    elif (Path.home() / ".g4f" / "cookies").exists():
+        # Locally reuse ~/.g4f/cookies (e.g. auth_GithubCopilot.json from `g4f auth`)
+        cookies_dir = (Path.home() / ".g4f" / "cookies").resolve()
+    else:
+        cookies_dir = (base_dir / "cookies").resolve()
+
+    cookies_dir.mkdir(parents=True, exist_ok=True)
+    CookiesConfig.cookies_dir = str(cookies_dir)
+
+    g4f.debug.logging = os.environ.get("G4F_DEBUG", "false").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    AppConfig.load_from_env()
+    read_cookie_files(str(cookies_dir))
+
+    # If using ~/.g4f/cookies and it has no config.yaml yet, also load repo cookies/config.yaml
+    repo_config = base_dir / "cookies" / "config.yaml"
+    if not (cookies_dir / "config.yaml").exists() and repo_config.exists():
+        from g4f.providers.config_provider import RouterConfig
+
+        RouterConfig.load(str(repo_config))
+
+
+class HealthCheckMiddleware:
+    """Serve /health and /healthz before g4f auth middleware for AWS health checks."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope.get("path") in ("/health", "/healthz"):
+            response = JSONResponse({"status": "ok"})
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _make_receive(body_bytes: bytes):
+    """Build an ASGI receive callable yielding a single request body."""
+    sent = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def _resolve_nvidia_model(requested_model: str, default_model: str) -> str:
+    """Map generic/alias models to the configured NVIDIA default model."""
+    if not requested_model or requested_model in ("app-default", "openclaw", "auto"):
+        return default_model
+    return requested_model
+
+
+def _resolve_g4f_model(requested_model: str, fallback_model: str) -> str:
+    """Map NVIDIA org/model IDs to the g4f fallback route."""
+    if not requested_model or "/" in requested_model or requested_model == "auto":
+        return fallback_model
+    return requested_model
+
+
+def build_app():
+    """Create and configure the FastAPI application."""
+    configure_server()
+    g4f_app = create_app()
+
+    nvidia_api_key = os.environ.get("NVIDIA_API_KEY", "").strip()
+    nvidia_base_url = os.environ.get(
+        "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"
+    ).rstrip("/")
+    nvidia_default_model = os.environ.get(
+        "NVIDIA_DEFAULT_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"
+    )
+    nvidia_rpm_limit = int(os.environ.get("NVIDIA_RPM_LIMIT", "40"))
+    g4f_fallback_model = os.environ.get("G4F_FALLBACK_MODEL", "app-default")
+    request_timeout = float(os.environ.get("G4F_TIMEOUT", "120"))
+
+    nvidia_limiter = SlidingWindowRateLimiter(max_requests=nvidia_rpm_limit)
+    nvidia_models_cache: dict[str, Any] = {"models": [], "expires_at": 0.0}
+
+    async def get_nvidia_models() -> list[str]:
+        """Fetch and cache all available models from NVIDIA NIM API (5-min TTL)."""
+        if not nvidia_api_key:
+            return []
+        now = time.monotonic()
+        if now < nvidia_models_cache["expires_at"] and nvidia_models_cache["models"]:
+            return nvidia_models_cache["models"]
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(
+                    f"{nvidia_base_url}/models",
+                    headers={"Authorization": f"Bearer {nvidia_api_key}"},
+                )
+            if resp.status_code == 200:
+                models = sorted(
+                    m["id"] for m in resp.json().get("data", []) if "id" in m
+                )
+                nvidia_models_cache["models"] = models
+                nvidia_models_cache["expires_at"] = now + 300.0
+                return models
+        except httpx.HTTPError as exc:
+            logger.warning("Failed to fetch NVIDIA models: %s", exc)
+        return nvidia_models_cache["models"] or CURATED_NVIDIA_MODELS
+
+    # Extract g4f's native /v1/chat/completions and /v1/models handlers
+    orig_chat_route = None
+    orig_models_route = None
+    remaining_routes = []
+    for route in g4f_app.router.routes:
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", set())
+        if path == "/v1/chat/completions" and "POST" in methods and orig_chat_route is None:
+            orig_chat_route = route
+        elif path == "/v1/models" and "GET" in methods and orig_models_route is None:
+            orig_models_route = route
+        else:
+            remaining_routes.append(route)
+    g4f_app.router.routes[:] = remaining_routes
+
+    if orig_chat_route is None:
+        raise RuntimeError("Could not locate /v1/chat/completions route in g4f app")
+
+    orig_chat_handler = orig_chat_route.get_route_handler()
+    orig_models_handler = (
+        orig_models_route.get_route_handler() if orig_models_route else None
+    )
+
+    @g4f_app.post("/v1/chat/completions", tags=["chat"])
+    async def chat_completions_router(request: Request) -> Response:
+        """Route chat completions to NVIDIA NIM first (40 RPM), then fall back to g4f."""
+        raw_body = await request.body()
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError:
+            return JSONResponse(
+                {"error": {"message": "Invalid JSON body"}}, status_code=400
+            )
+
+        requested_model = str(payload.get("model", "app-default"))
+        is_stream = bool(payload.get("stream", False))
+
+        if nvidia_api_key and await nvidia_limiter.acquire():
+            nvidia_payload = dict(payload)
+            nvidia_payload["model"] = _resolve_nvidia_model(
+                requested_model, nvidia_default_model
+            )
+            headers = {
+                "Authorization": f"Bearer {nvidia_api_key}",
+                "Content-Type": "application/json",
+            }
+            target_url = f"{nvidia_base_url}/chat/completions"
+
+            try:
+                if is_stream:
+                    client = httpx.AsyncClient(timeout=request_timeout)
+                    req = client.build_request(
+                        "POST", target_url, headers=headers, json=nvidia_payload
+                    )
+                    upstream = await client.send(req, stream=True)
+                    if upstream.status_code == 200:
+                        async def stream_and_close():
+                            try:
+                                async for chunk in upstream.aiter_bytes():
+                                    yield chunk
+                            finally:
+                                await upstream.aclose()
+                                await client.aclose()
+
+                        return StreamingResponse(
+                            stream_and_close(),
+                            media_type="text/event-stream",
+                            headers={"X-LLM-Backend": "nvidia"},
+                        )
+                    err_body = await upstream.aread()
+                    await upstream.aclose()
+                    await client.aclose()
+                    logger.warning(
+                        "NVIDIA stream returned %s (%s); falling back to g4f",
+                        upstream.status_code,
+                        err_body[:200],
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=request_timeout) as client:
+                        upstream = await client.post(
+                            target_url, headers=headers, json=nvidia_payload
+                        )
+                    if upstream.status_code == 200:
+                        return Response(
+                            content=upstream.content,
+                            status_code=200,
+                            media_type="application/json",
+                            headers={"X-LLM-Backend": "nvidia"},
+                        )
+                    logger.warning(
+                        "NVIDIA returned %s (%s); falling back to g4f",
+                        upstream.status_code,
+                        upstream.text[:200],
+                    )
+            except httpx.HTTPError as exc:
+                logger.warning("NVIDIA request error (%s); falling back to g4f", exc)
+
+        # Fallback to g4f
+        fallback_payload = dict(payload)
+        fallback_payload["model"] = _resolve_g4f_model(
+            requested_model, g4f_fallback_model
+        )
+        fallback_bytes = json.dumps(fallback_payload).encode("utf-8")
+        fallback_request = Request(request.scope, receive=_make_receive(fallback_bytes))
+        response = await orig_chat_handler(fallback_request)
+        response.headers["X-LLM-Backend"] = "g4f-fallback"
+        return response
+
+    @g4f_app.get("/v1/models", tags=["models"])
+    async def list_all_models(request: Request) -> JSONResponse:
+        """Return OpenAI-compatible list of custom routes, NVIDIA NIM models, and g4f models."""
+        from g4f.providers.config_provider import RouterConfig
+
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        for route_name in RouterConfig.routes:
+            if route_name not in seen:
+                seen.add(route_name)
+                entries.append(
+                    {
+                        "id": route_name,
+                        "object": "model",
+                        "created": 0,
+                        "owned_by": "custom-route",
+                    }
+                )
+
+        for model_id in await get_nvidia_models():
+            if model_id not in seen:
+                seen.add(model_id)
+                entries.append(
+                    {
+                        "id": model_id,
+                        "object": "model",
+                        "created": 0,
+                        "owned_by": "nvidia",
+                    }
+                )
+
+        if orig_models_handler is not None:
+            orig_resp = await orig_models_handler(request)
+            try:
+                g4f_data = json.loads(orig_resp.body).get("data", [])
+            except Exception:
+                g4f_data = []
+            for item in g4f_data:
+                model_id = item.get("id")
+                if model_id and model_id not in seen:
+                    seen.add(model_id)
+                    entries.append(item)
+
+        return JSONResponse({"object": "list", "data": entries})
+
+    @g4f_app.get("/v1/routes", tags=["models"])
+    async def list_model_routes():
+        """List NVIDIA primary config, custom g4f fallback routes, and available models."""
+        from g4f.providers.any_model_map import model_map
+        from g4f.providers.config_provider import RouterConfig
+
+        custom_routes = {
+            name: [
+                {
+                    "provider": p.provider,
+                    "model": p.model,
+                    "condition": p.condition,
+                }
+                for p in route.providers
+            ]
+            for name, route in RouterConfig.routes.items()
+        }
+        nvidia_models = await get_nvidia_models()
+        g4f_models = sorted(model_map.keys())
+        return JSONResponse(
+            {
+                "primary": {
+                    "provider": "nvidia",
+                    "enabled": bool(nvidia_api_key),
+                    "default_model": nvidia_default_model,
+                    "rpm_limit": nvidia_rpm_limit,
+                    "rpm_used_last_60s": nvidia_limiter.current_usage(),
+                    "recommended_models": CURATED_NVIDIA_MODELS,
+                    "all_models": nvidia_models,
+                    "total_models": len(nvidia_models),
+                },
+                "g4f_fallback_model": g4f_fallback_model,
+                "custom_routes": custom_routes,
+                "available_g4f_models": g4f_models,
+                "total_g4f_models": len(g4f_models),
+            }
+        )
+
+    return HealthCheckMiddleware(g4f_app)
+
+
+app = build_app()
+
+
+if __name__ == "__main__":
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "8080"))
+    workers = int(os.environ.get("WORKERS", "1"))
+    uvicorn.run(
+        "server:app",
+        host=host,
+        port=port,
+        workers=workers,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )

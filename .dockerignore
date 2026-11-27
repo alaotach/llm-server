@@ -1,0 +1,8 @@
+.venv/
+.git/
+__pycache__/
+*.pyc
+.env
+har_and_cookies/
+generated_media/
+tests/

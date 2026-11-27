@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.log
+har_and_cookies/
+generated_media/
+cookies/auth_*.json
+cookies/*.har
+cookies/*.json
+cookies/.usage/
+
