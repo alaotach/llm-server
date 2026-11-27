@@ -23,12 +23,13 @@ load_dotenv()
 import httpx
 import uvicorn
 from fastapi import Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 import g4f.debug
 from g4f.api import create_app
 from g4f.config import AppConfig
 from g4f.cookies import CookiesConfig, read_cookie_files
+from gateway_store import GatewayStore
 
 logger = logging.getLogger("llm_server")
 
@@ -107,17 +108,60 @@ def configure_server() -> None:
         RouterConfig.load(str(repo_config))
 
 
-class HealthCheckMiddleware:
-    """Serve /health and /healthz before g4f auth middleware for AWS health checks."""
+class GatewayOuterMiddleware:
+    """Serve /health, /healthz, /, /dashboard and validate managed API keys."""
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, store: GatewayStore, dashboard_html: str) -> None:
         self.app = app
+        self.store = store
+        self.dashboard_html = dashboard_html
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and scope.get("path") in ("/health", "/healthz"):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = scope.get("method", "GET")
+
+        if path in ("/health", "/healthz"):
             response = JSONResponse({"status": "ok"})
             await response(scope, receive, send)
             return
+
+        if method == "GET" and path in ("/", "/dashboard"):
+            response = HTMLResponse(self.dashboard_html)
+            await response(scope, receive, send)
+            return
+
+        # Allow managed sk-llm-* keys on /v1/* by translating to master G4F_API_KEY
+        if path.startswith("/v1/") and AppConfig.g4f_api_key:
+            headers = list(scope.get("headers") or [])
+            auth_val = ""
+            for k, v in headers:
+                if k.lower() == b"authorization":
+                    auth_val = v.decode("latin1")
+                    break
+            if auth_val.startswith("Bearer "):
+                token = auth_val[7:].strip()
+                if token != AppConfig.g4f_api_key:
+                    key_meta = self.store.verify_key(token)
+                    if key_meta:
+                        scope = dict(scope)
+                        scope["gateway_key"] = key_meta
+                        new_headers = [
+                            (k, v)
+                            for k, v in headers
+                            if k.lower() != b"authorization"
+                        ]
+                        new_headers.append(
+                            (
+                                b"authorization",
+                                f"Bearer {AppConfig.g4f_api_key}".encode("latin1"),
+                            )
+                        )
+                        scope["headers"] = new_headers
+
         await self.app(scope, receive, send)
 
 
@@ -152,6 +196,15 @@ def _resolve_g4f_model(requested_model: str, fallback_model: str) -> str:
 def build_app():
     """Create and configure the FastAPI application."""
     configure_server()
+    base_dir = Path(__file__).resolve().parent
+    store = GatewayStore(os.environ.get("GATEWAY_DB_PATH", base_dir / "data" / "gateway.db"))
+    dashboard_path = base_dir / "static" / "dashboard.html"
+    dashboard_html = (
+        dashboard_path.read_text(encoding="utf-8")
+        if dashboard_path.exists()
+        else "<h1>Dashboard not found</h1>"
+    )
+
     g4f_app = create_app()
 
     nvidia_api_key = os.environ.get("NVIDIA_API_KEY", "").strip()
@@ -218,6 +271,11 @@ def build_app():
     @g4f_app.post("/v1/chat/completions", tags=["chat"])
     async def chat_completions_router(request: Request) -> Response:
         """Route chat completions to NVIDIA NIM first (40 RPM), then fall back to g4f."""
+        t0 = time.monotonic()
+        key_meta = request.scope.get("gateway_key") or {}
+        key_id = key_meta.get("id")
+        key_name = key_meta.get("name", "master")
+
         raw_body = await request.body()
         try:
             payload = json.loads(raw_body)
@@ -230,10 +288,9 @@ def build_app():
         is_stream = bool(payload.get("stream", False))
 
         if nvidia_api_key and await nvidia_limiter.acquire():
+            nvidia_model = _resolve_nvidia_model(requested_model, nvidia_default_model)
             nvidia_payload = dict(payload)
-            nvidia_payload["model"] = _resolve_nvidia_model(
-                requested_model, nvidia_default_model
-            )
+            nvidia_payload["model"] = nvidia_model
             headers = {
                 "Authorization": f"Bearer {nvidia_api_key}",
                 "Content-Type": "application/json",
@@ -255,6 +312,15 @@ def build_app():
                             finally:
                                 await upstream.aclose()
                                 await client.aclose()
+                                store.record_request(
+                                    model=nvidia_model,
+                                    backend="nvidia",
+                                    status_code=200,
+                                    latency_ms=round((time.monotonic() - t0) * 1000),
+                                    key_id=key_id,
+                                    key_name=key_name,
+                                    stream=True,
+                                )
 
                         return StreamingResponse(
                             stream_and_close(),
@@ -275,6 +341,23 @@ def build_app():
                             target_url, headers=headers, json=nvidia_payload
                         )
                     if upstream.status_code == 200:
+                        usage = {}
+                        try:
+                            usage = upstream.json().get("usage") or {}
+                        except Exception:
+                            pass
+                        store.record_request(
+                            model=nvidia_model,
+                            backend="nvidia",
+                            status_code=200,
+                            latency_ms=round((time.monotonic() - t0) * 1000),
+                            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                            completion_tokens=int(usage.get("completion_tokens") or 0),
+                            total_tokens=int(usage.get("total_tokens") or 0),
+                            key_id=key_id,
+                            key_name=key_name,
+                            stream=False,
+                        )
                         return Response(
                             content=upstream.content,
                             status_code=200,
@@ -290,14 +373,31 @@ def build_app():
                 logger.warning("NVIDIA request error (%s); falling back to g4f", exc)
 
         # Fallback to g4f
+        fb_model = _resolve_g4f_model(requested_model, g4f_fallback_model)
         fallback_payload = dict(payload)
-        fallback_payload["model"] = _resolve_g4f_model(
-            requested_model, g4f_fallback_model
-        )
+        fallback_payload["model"] = fb_model
         fallback_bytes = json.dumps(fallback_payload).encode("utf-8")
         fallback_request = Request(request.scope, receive=_make_receive(fallback_bytes))
         response = await orig_chat_handler(fallback_request)
         response.headers["X-LLM-Backend"] = "g4f-fallback"
+        usage = {}
+        if not is_stream and hasattr(response, "body"):
+            try:
+                usage = json.loads(response.body).get("usage") or {}
+            except Exception:
+                pass
+        store.record_request(
+            model=fb_model,
+            backend="g4f-fallback",
+            status_code=response.status_code,
+            latency_ms=round((time.monotonic() - t0) * 1000),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            total_tokens=int(usage.get("total_tokens") or 0),
+            key_id=key_id,
+            key_name=key_name,
+            stream=is_stream,
+        )
         return response
 
     @g4f_app.get("/v1/models", tags=["models"])
@@ -384,7 +484,36 @@ def build_app():
             }
         )
 
-    return HealthCheckMiddleware(g4f_app)
+    @g4f_app.get("/admin/stats", tags=["admin"])
+    async def admin_stats():
+        """Return aggregate request and token statistics."""
+        return JSONResponse(store.get_stats())
+
+    @g4f_app.get("/admin/activity", tags=["admin"])
+    async def admin_activity(limit: int = 50):
+        """Return recent request logs."""
+        return JSONResponse({"activity": store.get_activity(limit=min(limit, 200))})
+
+    @g4f_app.get("/admin/keys", tags=["admin"])
+    async def admin_list_keys():
+        """List managed API keys."""
+        return JSONResponse({"keys": store.list_keys()})
+
+    @g4f_app.post("/admin/keys", tags=["admin"])
+    async def admin_create_key(request: Request):
+        """Create a new managed API key."""
+        body = await request.json()
+        meta, raw_key = store.create_key(str(body.get("name", "Default Key")))
+        return JSONResponse({"key": meta, "api_key": raw_key}, status_code=201)
+
+    @g4f_app.delete("/admin/keys/{key_id}", tags=["admin"])
+    async def admin_revoke_key(key_id: str):
+        """Revoke a managed API key."""
+        if not store.revoke_key(key_id):
+            return JSONResponse({"error": "Key not found"}, status_code=404)
+        return JSONResponse({"revoked": True})
+
+    return GatewayOuterMiddleware(g4f_app, store=store, dashboard_html=dashboard_html)
 
 
 app = build_app()

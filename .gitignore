@@ -5,6 +5,7 @@ __pycache__/
 *.log
 har_and_cookies/
 generated_media/
+data/
 cookies/auth_*.json
 cookies/*.har
 cookies/*.json

@@ -13,8 +13,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt
 
-# Copy application code and default config.yaml
-COPY server.py .
+# Copy application code, dashboard, and default config.yaml
+COPY server.py gateway_store.py ./
+COPY static ./static
 COPY cookies ./cookies
 
 # Run as non-root user for AWS ECS / App Runner security best practices

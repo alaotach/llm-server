@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLM Gateway — Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            bg: '#090b10',
+            surface: '#0f1219',
+            surfaceHover: '#151923',
+            borderSubtle: '#1e2330',
+            accent: '#eab308',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    body { background-color: #090b10; color: #e5e7eb; font-family: 'Inter', system-ui, sans-serif; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #090b10; }
+    ::-webkit-scrollbar-thumb { background: #262c3a; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-yellow-500/20 selection:text-yellow-300">
+
+  <!-- Auth Gate -->
+  <div id="auth-gate" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-[#090b10]/95 backdrop-blur-sm p-4">
+    <div class="w-full max-w-md rounded-xl border border-[#1e2330] bg-[#0f1219] p-6 shadow-2xl">
+      <div class="flex items-center gap-3 mb-4">
+        <div class="h-9 w-9 rounded-lg bg-yellow-500/15 border border-yellow-500/30 flex items-center justify-center text-yellow-400">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+        </div>
+        <div>
+          <h1 class="text-base font-semibold text-white">LLM Gateway</h1>
+          <p class="text-xs text-gray-400">Enter your master <code class="font-mono text-gray-300">G4F_API_KEY</code> to unlock</p>
+        </div>
+      </div>
+      <form id="auth-form" class="space-y-3">
+        <input id="auth-input" type="password" placeholder="Master API key..." required
+          class="w-full rounded-lg border border-[#252b3b] bg-[#090b10] px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:border-yellow-500/60 focus:outline-none font-mono" />
+        <p id="auth-error" class="hidden text-xs text-red-400">Invalid API key. Check your G4F_API_KEY in .env.</p>
+        <button type="submit"
+          class="w-full rounded-lg bg-yellow-500 hover:bg-yellow-400 text-black font-medium text-sm py-2.5 transition">
+          Sign in
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main Shell -->
+  <div id="app-shell" class="hidden min-h-screen flex">
+    <!-- Sidebar -->
+    <aside class="w-60 shrink-0 border-r border-[#1e2330] bg-[#0b0e14] flex flex-col justify-between hidden md:flex">
+      <div>
+        <div class="h-14 px-4 flex items-center gap-2.5 border-b border-[#1e2330]">
+          <div class="h-7 w-7 rounded-md bg-yellow-500/15 border border-yellow-500/30 flex items-center justify-center text-yellow-400">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          </div>
+          <span class="text-sm font-semibold text-white tracking-tight">LLM Gateway</span>
+        </div>
+
+        <nav class="p-3 space-y-1 text-sm">
+          <button data-nav="dashboard" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
+            Dashboard
+          </button>
+          <button data-nav="keys" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+            API keys
+          </button>
+          <button data-nav="models" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
+            Models
+          </button>
+          <button data-nav="activity" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
+            Activity
+          </button>
+          <button data-nav="playground" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+            Playground
+          </button>
+
+          <div class="pt-4 pb-1 px-3 text-[11px] font-medium uppercase tracking-wider text-gray-500">Resources</div>
+          <button data-nav="docs" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+            Documentation
+          </button>
+        </nav>
+      </div>
+
+      <div class="p-3 border-t border-[#1e2330]">
+        <div class="flex items-center justify-between px-2 py-1.5 rounded-lg bg-[#0f1219] border border-[#1e2330]">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="h-7 w-7 rounded-full bg-purple-600/30 border border-purple-500/40 flex items-center justify-center text-xs font-semibold text-purple-200">A</div>
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-white truncate">Admin</div>
+              <div id="host-label" class="text-[11px] text-gray-500 truncate">localhost</div>
+            </div>
+          </div>
+          <button id="logout-btn" title="Sign out" class="text-gray-500 hover:text-gray-300 p-1">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Top Bar -->
+      <header class="h-14 border-b border-[#1e2330] px-6 flex items-center justify-between bg-[#090b10]">
+        <div class="flex items-center gap-3">
+          <select id="mobile-nav" class="md:hidden rounded-md border border-[#1e2330] bg-[#0f1219] text-sm px-2.5 py-1 text-white">
+            <option value="dashboard">Dashboard</option>
+            <option value="keys">API keys</option>
+            <option value="models">Models</option>
+            <option value="activity">Activity</option>
+            <option value="playground">Playground</option>
+            <option value="docs">Documentation</option>
+          </select>
+          <span id="page-title" class="text-sm font-medium text-gray-200">Dashboard</span>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <div class="flex items-center gap-2 rounded-full border border-[#1e2330] bg-[#0f1219] px-3 py-1 text-xs">
+            <span class="h-2 w-2 rounded-full bg-yellow-400"></span>
+            <span id="rpm-pill" class="font-mono tabular-nums text-gray-300">0 / 40 RPM</span>
+          </div>
+          <button id="refresh-btn" title="Refresh" class="rounded-lg border border-[#1e2330] bg-[#0f1219] hover:bg-[#151923] p-1.5 text-gray-400 hover:text-white transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Views Container -->
+      <main class="flex-1 overflow-y-auto p-6 lg:p-10">
+        <div class="max-w-5xl mx-auto space-y-8">
+
+          <!-- VIEW: DASHBOARD -->
+          <section id="view-dashboard" class="space-y-7">
+            <div>
+              <h1 class="text-2xl font-semibold text-white tracking-tight">Hey, there</h1>
+              <p class="text-sm text-gray-500 mt-0.5 italic">NVIDIA NIM primary (40 RPM) + automatic g4f fallback</p>
+            </div>
+
+            <!-- Status Banner -->
+            <div id="status-banner" class="rounded-xl border border-yellow-500/25 bg-yellow-500/5 px-4 py-3.5 flex items-start justify-between gap-4">
+              <div class="flex items-start gap-3">
+                <svg class="w-5 h-5 text-yellow-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                <div class="text-xs">
+                  <div class="font-medium text-yellow-300">Active Routing Policy</div>
+                  <p id="banner-text" class="text-yellow-200/70 mt-0.5">
+                    Requests route to NVIDIA NIM first (40 RPM cap) and automatically fall back to g4f if rate-limited or unavailable.
+                  </p>
+                </div>
+              </div>
+              <button onclick="document.getElementById('status-banner').classList.add('hidden')" class="text-yellow-300/60 hover:text-yellow-200 text-xs">✕</button>
+            </div>
+
+            <!-- 4 KPI Cards -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 rounded-xl border border-[#1e2330] bg-[#0f1219] divide-y lg:divide-y-0 lg:divide-x divide-[#1e2330]">
+              <div class="p-5">
+                <div class="text-xs text-gray-400">Requests</div>
+                <div id="stat-requests" class="text-2xl font-semibold text-white tabular-nums mt-1.5">0</div>
+              </div>
+              <div class="p-5">
+                <div class="text-xs text-gray-400">Total tokens</div>
+                <div id="stat-total-tokens" class="text-2xl font-semibold text-white tabular-nums mt-1.5">0</div>
+              </div>
+              <div class="p-5">
+                <div class="text-xs text-gray-400">Prompt tokens</div>
+                <div id="stat-prompt-tokens" class="text-2xl font-semibold text-white tabular-nums mt-1.5">0</div>
+              </div>
+              <div class="p-5">
+                <div class="text-xs text-gray-400">Completion tokens</div>
+                <div id="stat-completion-tokens" class="text-2xl font-semibold text-white tabular-nums mt-1.5">0</div>
+              </div>
+            </div>
+
+            <!-- Jump to -->
+            <div>
+              <h2 class="text-xs font-medium text-gray-400 mb-3">Jump to</h2>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button onclick="navigate('keys')" class="group text-left rounded-xl border border-[#1e2330] bg-[#0f1219] hover:border-[#2e364a] hover:bg-[#131722] p-4 transition flex items-start justify-between">
+                  <div class="flex items-start gap-3">
+                    <div class="p-2 rounded-lg bg-[#181d29] text-gray-300">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+                    </div>
+                    <div>
+                      <div class="text-sm font-medium text-white">API keys</div>
+                      <div class="text-xs text-gray-400 mt-0.5">Create and manage keys your apps authenticate with.</div>
+                    </div>
+                  </div>
+                  <span class="text-gray-500 group-hover:text-gray-300">›</span>
+                </button>
+
+                <button onclick="navigate('models')" class="group text-left rounded-xl border border-[#1e2330] bg-[#0f1219] hover:border-[#2e364a] hover:bg-[#131722] p-4 transition flex items-start justify-between">
+                  <div class="flex items-start gap-3">
+                    <div class="p-2 rounded-lg bg-[#181d29] text-gray-300">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
+                    </div>
+                    <div>
+                      <div class="text-sm font-medium text-white">Models</div>
+                      <div class="text-xs text-gray-400 mt-0.5">Browse available language, vision and fallback models.</div>
+                    </div>
+                  </div>
+                  <span class="text-gray-500 group-hover:text-gray-300">›</span>
+                </button>
+
+                <button onclick="navigate('activity')" class="group text-left rounded-xl border border-[#1e2330] bg-[#0f1219] hover:border-[#2e364a] hover:bg-[#131722] p-4 transition flex items-start justify-between">
+                  <div class="flex items-start gap-3">
+                    <div class="p-2 rounded-lg bg-[#181d29] text-gray-300">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
+                    </div>
+                    <div>
+                      <div class="text-sm font-medium text-white">Activity</div>
+                      <div class="text-xs text-gray-400 mt-0.5">See recent requests, token usage and backend routing.</div>
+                    </div>
+                  </div>
+                  <span class="text-gray-500 group-hover:text-gray-300">›</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Quickstart 2x2 -->
+            <div>
+              <h2 class="text-xs font-medium text-gray-400 mb-3">Quickstart</h2>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] p-5 flex flex-col justify-between">
+                  <div class="flex items-start gap-3">
+                    <span class="h-6 w-6 rounded-full bg-yellow-500 text-black text-xs font-bold flex items-center justify-center shrink-0">1</span>
+                    <div>
+                      <div class="text-sm font-medium text-white">Get your API key</div>
+                      <p class="text-xs text-gray-400 mt-1">Create a scoped key from the API keys page. Keep it secret and never commit it.</p>
+                    </div>
+                  </div>
+                  <div class="mt-4 pl-9">
+                    <button onclick="navigate('keys')" class="rounded-lg border border-[#2a3040] bg-[#161b26] hover:bg-[#1d2332] px-3 py-1.5 text-xs font-medium text-white transition">
+                      Create an API key
+                    </button>
+                  </div>
+                </div>
+
+                <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] p-5">
+                  <div class="flex items-start gap-3">
+                    <span class="h-6 w-6 rounded-full bg-yellow-500 text-black text-xs font-bold flex items-center justify-center shrink-0">2</span>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-sm font-medium text-white">Make your first request</div>
+                      <p class="text-xs text-gray-400 mt-1">Point any OpenAI-compatible client at your gateway, or try curl:</p>
+                      <div class="relative mt-3 rounded-lg border border-[#1e2330] bg-[#090b10] p-3 font-mono text-[11px] text-gray-300 overflow-x-auto">
+                        <button onclick="copyQuickstartCurl()" class="absolute top-2 right-2 rounded border border-[#252b3b] bg-[#141821] px-2 py-0.5 text-[10px] text-gray-300 hover:text-white">Copy</button>
+                        <pre id="quickstart-curl" class="whitespace-pre"></pre>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] p-5 flex flex-col justify-between">
+                  <div class="flex items-start gap-3">
+                    <span class="h-6 w-6 rounded-full bg-yellow-500 text-black text-xs font-bold flex items-center justify-center shrink-0">3</span>
+                    <div>
+                      <div class="text-sm font-medium text-white">Explore the models</div>
+                      <p class="text-xs text-gray-400 mt-1">Pick from fast NVIDIA models, vision models, and g4f fallback routes.</p>
+                    </div>
+                  </div>
+                  <div class="mt-4 pl-9">
+                    <button onclick="navigate('models')" class="rounded-lg border border-[#2a3040] bg-[#161b26] hover:bg-[#1d2332] px-3 py-1.5 text-xs font-medium text-white transition">
+                      Browse models
+                    </button>
+                  </div>
+                </div>
+
+                <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] p-5 flex flex-col justify-between">
+                  <div class="flex items-start gap-3">
+                    <span class="h-6 w-6 rounded-full bg-yellow-500 text-black text-xs font-bold flex items-center justify-center shrink-0">4</span>
+                    <div>
+                      <div class="text-sm font-medium text-white">Test live in Playground</div>
+                      <p class="text-xs text-gray-400 mt-1">Send streaming text or vision image prompts directly from your browser.</p>
+                    </div>
+                  </div>
+                  <div class="mt-4 pl-9">
+                    <button onclick="navigate('playground')" class="rounded-lg border border-[#2a3040] bg-[#161b26] hover:bg-[#1d2332] px-3 py-1.5 text-xs font-medium text-white transition">
+                      Open Playground
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW: API KEYS -->
+          <section id="view-keys" class="hidden space-y-6">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h1 class="text-xl font-semibold text-white">API Keys</h1>
+                <p class="text-xs text-gray-400 mt-0.5">Manage scoped keys for your applications. Your master <code class="font-mono">G4F_API_KEY</code> also remains active.</p>
+              </div>
+              <form id="create-key-form" class="flex items-center gap-2">
+                <input id="new-key-name" type="text" placeholder="e.g. production-app" required
+                  class="rounded-lg border border-[#252b3b] bg-[#0f1219] px-3 py-2 text-xs text-white placeholder-gray-500 focus:border-yellow-500/60 focus:outline-none" />
+                <button type="submit" class="rounded-lg bg-yellow-500 hover:bg-yellow-400 text-black font-medium text-xs px-3.5 py-2 transition">
+                  + Create key
+                </button>
+              </form>
+            </div>
+
+            <div id="new-key-reveal" class="hidden rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-center justify-between gap-4">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-emerald-300">Key created — copy it now, it won't be shown again</div>
+                <code id="new-key-value" class="block mt-1 font-mono text-xs text-white break-all"></code>
+              </div>
+              <button onclick="copyText(document.getElementById('new-key-value').textContent, this)" class="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/20 px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-500/30">Copy</button>
+            </div>
+
+            <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] overflow-hidden">
+              <table class="w-full text-left text-xs">
+                <thead class="border-b border-[#1e2330] text-gray-400 bg-[#0b0e14]">
+                  <tr>
+                    <th class="px-4 py-3 font-medium">Name</th>
+                    <th class="px-4 py-3 font-medium">Key</th>
+                    <th class="px-4 py-3 font-medium">Requests</th>
+                    <th class="px-4 py-3 font-medium">Tokens</th>
+                    <th class="px-4 py-3 font-medium">Status</th>
+                    <th class="px-4 py-3 font-medium text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="keys-tbody" class="divide-y divide-[#1e2330]"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- VIEW: MODELS -->
+          <section id="view-models" class="hidden space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 class="text-xl font-semibold text-white">Models</h1>
+                <p class="text-xs text-gray-400 mt-0.5">Click any model ID to copy it for <code class="font-mono">/v1/chat/completions</code>.</p>
+              </div>
+              <input id="model-search" type="text" placeholder="Search models..."
+                class="w-64 rounded-lg border border-[#252b3b] bg-[#0f1219] px-3 py-2 text-xs text-white placeholder-gray-500 focus:border-yellow-500/60 focus:outline-none" />
+            </div>
+
+            <div class="flex flex-wrap gap-2 text-xs">
+              <button data-filter="recommended" class="model-filter-btn rounded-lg px-3 py-1.5 border border-yellow-500/40 bg-yellow-500/15 text-yellow-300">Recommended</button>
+              <button data-filter="nvidia" class="model-filter-btn rounded-lg px-3 py-1.5 border border-[#1e2330] bg-[#0f1219] text-gray-300">NVIDIA NIM</button>
+              <button data-filter="custom" class="model-filter-btn rounded-lg px-3 py-1.5 border border-[#1e2330] bg-[#0f1219] text-gray-300">Custom Routes</button>
+              <button data-filter="g4f" class="model-filter-btn rounded-lg px-3 py-1.5 border border-[#1e2330] bg-[#0f1219] text-gray-300">g4f Catalog</button>
+            </div>
+
+            <div id="models-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+          </section>
+
+          <!-- VIEW: ACTIVITY -->
+          <section id="view-activity" class="hidden space-y-5">
+            <div class="flex items-center justify-between">
+              <div>
+                <h1 class="text-xl font-semibold text-white">Activity</h1>
+                <p class="text-xs text-gray-400 mt-0.5">Recent API requests, backend used (<code class="font-mono">nvidia</code> vs <code class="font-mono">g4f-fallback</code>), latency and token usage.</p>
+              </div>
+              <button onclick="loadActivity()" class="rounded-lg border border-[#1e2330] bg-[#0f1219] hover:bg-[#151923] px-3 py-1.5 text-xs text-gray-300">Refresh</button>
+            </div>
+
+            <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead class="border-b border-[#1e2330] text-gray-400 bg-[#0b0e14]">
+                  <tr>
+                    <th class="px-4 py-3 font-medium">Time</th>
+                    <th class="px-4 py-3 font-medium">Model</th>
+                    <th class="px-4 py-3 font-medium">Backend</th>
+                    <th class="px-4 py-3 font-medium">Status</th>
+                    <th class="px-4 py-3 font-medium">Latency</th>
+                    <th class="px-4 py-3 font-medium">Tokens</th>
+                    <th class="px-4 py-3 font-medium">Key</th>
+                  </tr>
+                </thead>
+                <tbody id="activity-tbody" class="divide-y divide-[#1e2330]"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- VIEW: PLAYGROUND -->
+          <section id="view-playground" class="hidden space-y-5">
+            <div>
+              <h1 class="text-xl font-semibold text-white">Playground</h1>
+              <p class="text-xs text-gray-400 mt-0.5">Test streaming text or vision prompts directly against <code class="font-mono">/v1/chat/completions</code>.</p>
+            </div>
+
+            <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] p-5 space-y-4">
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label class="block text-[11px] text-gray-400 mb-1">Model</label>
+                  <select id="pg-model" class="w-full rounded-lg border border-[#252b3b] bg-[#090b10] px-3 py-2 text-xs text-white font-mono">
+                    <option value="app-default">app-default (nemotron-3.5-lightning)</option>
+                    <option value="nvidia/nemotron-3.5-lightning-30b-a3b">nvidia/nemotron-3.5-lightning-30b-a3b</option>
+                    <option value="nvidia/nemotron-3.5-super-vl-120b-a12b">nvidia/nemotron-3.5-super-vl-120b-a12b (Vision)</option>
+                    <option value="nvidia/nemotron-3-ultra-550b-a55b">nvidia/nemotron-3-ultra-550b-a55b</option>
+                    <option value="minimaxai/minimax-m3.1-flash">minimaxai/minimax-m3.1-flash</option>
+                    <option value="mistralai/mistral-large-4-1t-a52b">mistralai/mistral-large-4-1t-a52b</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[11px] text-gray-400 mb-1">Optional Image (for Vision model)</label>
+                  <input id="pg-image" type="file" accept="image/*" class="w-full text-xs text-gray-400 file:mr-2 file:py-1.5 file:px-2.5 file:rounded-md file:border-0 file:bg-[#1a202e] file:text-gray-200" />
+                </div>
+                <div class="flex items-end gap-3">
+                  <label class="flex items-center gap-2 text-xs text-gray-300 pb-2">
+                    <input id="pg-stream" type="checkbox" checked class="rounded border-[#252b3b] bg-[#090b10] text-yellow-500" />
+                    Stream response
+                  </label>
+                </div>
+              </div>
+
+              <textarea id="pg-prompt" rows="3" placeholder="Ask anything..."
+                class="w-full rounded-lg border border-[#252b3b] bg-[#090b10] p-3 text-sm text-white placeholder-gray-500 focus:border-yellow-500/60 focus:outline-none"></textarea>
+
+              <div class="flex items-center justify-between">
+                <span id="pg-meta" class="text-xs text-gray-500 font-mono"></span>
+                <button id="pg-send" onclick="runPlayground()" class="rounded-lg bg-yellow-500 hover:bg-yellow-400 text-black font-medium text-xs px-4 py-2 transition">
+                  Send request
+                </button>
+              </div>
+
+              <div class="rounded-lg border border-[#1e2330] bg-[#090b10] p-4 min-h-[140px] whitespace-pre-wrap text-sm text-gray-200 font-mono" id="pg-output">Response will appear here...</div>
+            </div>
+          </section>
+
+          <!-- VIEW: DOCS -->
+          <section id="view-docs" class="hidden space-y-5">
+            <div>
+              <h1 class="text-xl font-semibold text-white">Documentation</h1>
+              <p class="text-xs text-gray-400 mt-0.5">OpenAI-compatible REST API reference for your gateway.</p>
+            </div>
+
+            <div class="rounded-xl border border-[#1e2330] bg-[#0f1219] p-5 space-y-4 text-xs">
+              <div>
+                <div class="text-sm font-medium text-white">Endpoints</div>
+                <ul class="mt-2 space-y-1.5 font-mono text-gray-300">
+                  <li><span class="text-emerald-400">GET</span>  /health <span class="text-gray-500 font-sans">— Unauthenticated health check</span></li>
+                  <li><span class="text-emerald-400">GET</span>  /v1/models <span class="text-gray-500 font-sans">— List all custom routes, NVIDIA models & g4f models</span></li>
+                  <li><span class="text-emerald-400">GET</span>  /v1/routes <span class="text-gray-500 font-sans">— Routing status, live RPM usage & fallback chains</span></li>
+                  <li><span class="text-yellow-400">POST</span> /v1/chat/completions <span class="text-gray-500 font-sans">— Text, streaming SSE & vision chat completions</span></li>
+                </ul>
+              </div>
+              <div>
+                <div class="text-sm font-medium text-white mb-2">OpenAI Python SDK</div>
+                <pre id="docs-python" class="rounded-lg border border-[#1e2330] bg-[#090b10] p-3.5 font-mono text-[11px] text-gray-300 overflow-x-auto"></pre>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </main>
+    </div>
+  </div>
+
+<script>
+  const STORAGE_KEY = 'llm_gateway_admin_key';
+  let adminKey = localStorage.getItem(STORAGE_KEY) || '';
+  let cachedRoutes = null;
+  let activeModelFilter = 'recommended';
+
+  function apiHeaders(extra = {}) {
+    return { 'Authorization': `Bearer ${adminKey}`, ...extra };
+  }
+
+  function formatNum(n) {
+    return Number(n || 0).toLocaleString();
+  }
+
+  function copyText(text, btn) {
+    navigator.clipboard.writeText(text);
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = prev, 1200);
+    }
+  }
+
+  function copyQuickstartCurl() {
+    copyText(document.getElementById('quickstart-curl').textContent);
+  }
+
+  function navigate(view) {
+    document.querySelectorAll('main section').forEach(s => s.classList.add('hidden'));
+    const target = document.getElementById(`view-${view}`);
+    if (target) target.classList.remove('hidden');
+
+    document.querySelectorAll('.nav-btn').forEach(b => {
+      const active = b.dataset.nav === view;
+      b.className = `nav-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition ${
+        active ? 'bg-[#171c28] text-white font-medium' : 'text-gray-400 hover:text-gray-200 hover:bg-[#121620]'
+      }`;
+    });
+    const titles = { dashboard: 'Dashboard', keys: 'API keys', models: 'Models', activity: 'Activity', playground: 'Playground', docs: 'Documentation' };
+    document.getElementById('page-title').textContent = titles[view] || 'Dashboard';
+    document.getElementById('mobile-nav').value = view;
+
+    if (view === 'keys') loadKeys();
+    if (view === 'models') loadModels();
+    if (view === 'activity') loadActivity();
+  }
+
+  async function initSession(keyToTry) {
+    adminKey = keyToTry;
+    const res = await fetch('/admin/stats', { headers: apiHeaders() });
+    if (!res.ok) {
+      localStorage.removeItem(STORAGE_KEY);
+      document.getElementById('auth-gate').classList.remove('hidden');
+      document.getElementById('app-shell').classList.add('hidden');
+      return false;
+    }
+    localStorage.setItem(STORAGE_KEY, adminKey);
+    document.getElementById('auth-gate').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+    document.getElementById('host-label').textContent = window.location.host;
+
+    const origin = window.location.origin;
+    document.getElementById('quickstart-curl').textContent =
+`curl ${origin}/v1/chat/completions \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model": "app-default", "messages": [{"role": "user", "content": "Hello!"}], "max_tokens": 256}'`;
+
+    document.getElementById('docs-python').textContent =
+`from openai import OpenAI
+
+client = OpenAI(
+    base_url="${origin}/v1",
+    api_key="YOUR_API_KEY",
+)
+
+resp = client.chat.completions.create(
+    model="app-default",
+    messages=[{"role": "user", "content": "Hello!"}],
+    max_tokens=256,
+)
+print(resp.choices[0].message.content)`;
+
+    await refreshDashboard();
+    navigate('dashboard');
+    return true;
+  }
+
+  async function refreshDashboard() {
+    const [statsRes, routesRes] = await Promise.all([
+      fetch('/admin/stats', { headers: apiHeaders() }),
+      fetch('/v1/routes', { headers: apiHeaders() }),
+    ]);
+    if (statsRes.ok) {
+      const s = await statsRes.json();
+      document.getElementById('stat-requests').textContent = formatNum(s.requests);
+      document.getElementById('stat-total-tokens').textContent = formatNum(s.total_tokens);
+      document.getElementById('stat-prompt-tokens').textContent = formatNum(s.prompt_tokens);
+      document.getElementById('stat-completion-tokens').textContent = formatNum(s.completion_tokens);
+    }
+    if (routesRes.ok) {
+      cachedRoutes = await routesRes.json();
+      const p = cachedRoutes.primary || {};
+      document.getElementById('rpm-pill').textContent = `${p.rpm_used_last_60s || 0} / ${p.rpm_limit || 40} RPM`;
+      document.getElementById('banner-text').textContent =
+        `Primary: NVIDIA NIM (${p.default_model || 'nemotron'}) • ${p.rpm_limit || 40} RPM cap • Automatic fallback: g4f (${cachedRoutes.g4f_fallback_model || 'app-default'})`;
+    }
+  }
+
+  async function loadKeys() {
+    const res = await fetch('/admin/keys', { headers: apiHeaders() });
+    if (!res.ok) return;
+    const { keys } = await res.json();
+    const tbody = document.getElementById('keys-tbody');
+    if (!keys.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="px-4 py-6 text-center text-gray-500">No managed keys yet. Create one above.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = keys.map(k => `
+      <tr class="hover:bg-[#131722]">
+        <td class="px-4 py-3 font-medium text-white">${escapeHtml(k.name)}</td>
+        <td class="px-4 py-3 font-mono text-gray-400">${escapeHtml(k.key_prefix)}</td>
+        <td class="px-4 py-3 tabular-nums text-gray-300">${formatNum(k.requests_count)}</td>
+        <td class="px-4 py-3 tabular-nums text-gray-300">${formatNum(k.total_tokens)}</td>
+        <td class="px-4 py-3">
+          ${k.revoked
+            ? '<span class="rounded-full bg-red-500/15 text-red-400 px-2 py-0.5 text-[11px]">Revoked</span>'
+            : '<span class="rounded-full bg-emerald-500/15 text-emerald-400 px-2 py-0.5 text-[11px]">Active</span>'}
+        </td>
+        <td class="px-4 py-3 text-right">
+          ${k.revoked ? '' : `<button onclick="revokeKey('${k.id}')" class="text-red-400 hover:text-red-300">Revoke</button>`}
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  async function revokeKey(id) {
+    await fetch(`/admin/keys/${id}`, { method: 'DELETE', headers: apiHeaders() });
+    await loadKeys();
+  }
+
+  async function loadModels() {
+    if (!cachedRoutes) {
+      const r = await fetch('/v1/routes', { headers: apiHeaders() });
+      if (r.ok) cachedRoutes = await r.json();
+    }
+    renderModels();
+  }
+
+  function renderModels() {
+    if (!cachedRoutes) return;
+    const q = (document.getElementById('model-search').value || '').toLowerCase();
+    let list = [];
+    if (activeModelFilter === 'recommended') {
+      list = (cachedRoutes.primary?.recommended_models || []).map(id => ({ id, tag: 'NVIDIA Primary' }));
+    } else if (activeModelFilter === 'nvidia') {
+      list = (cachedRoutes.primary?.all_models || []).map(id => ({ id, tag: 'NVIDIA NIM' }));
+    } else if (activeModelFilter === 'custom') {
+      list = Object.keys(cachedRoutes.custom_routes || {}).map(id => ({ id, tag: 'Custom Route' }));
+    } else {
+      list = (cachedRoutes.available_g4f_models || []).map(id => ({ id, tag: 'g4f' }));
+    }
+    list = list.filter(m => m.id.toLowerCase().includes(q));
+    const grid = document.getElementById('models-grid');
+    if (!list.length) {
+      grid.innerHTML = '<div class="col-span-2 text-center text-xs text-gray-500 py-8">No matching models.</div>';
+      return;
+    }
+    grid.innerHTML = list.map(m => `
+      <button onclick="copyText('${escapeHtml(m.id)}', this.querySelector('.copy-badge'))"
+        class="text-left rounded-xl border border-[#1e2330] bg-[#0f1219] hover:border-[#2f374a] hover:bg-[#141824] px-4 py-3 flex items-center justify-between gap-3 transition">
+        <div class="min-w-0">
+          <div class="font-mono text-xs text-white truncate">${escapeHtml(m.id)}</div>
+          <div class="text-[11px] text-gray-500 mt-0.5">${escapeHtml(m.tag)}</div>
+        </div>
+        <span class="copy-badge shrink-0 rounded border border-[#252b3b] bg-[#090b10] px-2 py-0.5 text-[10px] text-gray-400">Copy</span>
+      </button>
+    `).join('');
+  }
+
+  async function loadActivity() {
+    const res = await fetch('/admin/activity?limit=50', { headers: apiHeaders() });
+    if (!res.ok) return;
+    const { activity } = await res.json();
+    const tbody = document.getElementById('activity-tbody');
+    if (!activity.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-6 text-center text-gray-500">No requests logged yet.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = activity.map(a => {
+      const dt = new Date(a.created_at * 1000).toLocaleTimeString();
+      const ok = a.status_code >= 200 && a.status_code < 300;
+      return `
+        <tr class="hover:bg-[#131722]">
+          <td class="px-4 py-2.5 text-gray-400 whitespace-nowrap">${dt}</td>
+          <td class="px-4 py-2.5 font-mono text-white">${escapeHtml(a.model)}</td>
+          <td class="px-4 py-2.5">
+            <span class="rounded px-2 py-0.5 text-[11px] font-mono ${a.backend === 'nvidia' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-yellow-500/15 text-yellow-300'}">${escapeHtml(a.backend)}</span>
+          </td>
+          <td class="px-4 py-2.5 tabular-nums ${ok ? 'text-emerald-400' : 'text-red-400'}">${a.status_code}</td>
+          <td class="px-4 py-2.5 tabular-nums text-gray-300">${a.latency_ms} ms</td>
+          <td class="px-4 py-2.5 tabular-nums text-gray-300">${formatNum(a.total_tokens)}</td>
+          <td class="px-4 py-2.5 text-gray-400">${escapeHtml(a.key_name)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  async function runPlayground() {
+    const model = document.getElementById('pg-model').value;
+    const prompt = document.getElementById('pg-prompt').value.trim();
+    const stream = document.getElementById('pg-stream').checked;
+    const fileInput = document.getElementById('pg-image');
+    const out = document.getElementById('pg-output');
+    const meta = document.getElementById('pg-meta');
+    if (!prompt) return;
+
+    out.textContent = 'Running...';
+    meta.textContent = '';
+
+    let content = prompt;
+    if (fileInput.files && fileInput.files[0]) {
+      const dataUrl = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(fileInput.files[0]);
+      });
+      content = [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ];
+    }
+
+    const t0 = performance.now();
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ model, messages: [{ role: 'user', content }], max_tokens: 512, stream }),
+    });
+    const backend = res.headers.get('X-LLM-Backend') || 'unknown';
+
+    if (!res.ok) {
+      out.textContent = await res.text();
+      return;
+    }
+
+    if (!stream) {
+      const json = await res.json();
+      out.textContent = json.choices?.[0]?.message?.content || JSON.stringify(json, null, 2);
+      meta.textContent = `backend=${backend} • ${Math.round(performance.now() - t0)} ms`;
+      refreshDashboard();
+      return;
+    }
+
+    out.textContent = '';
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const payload = line.slice(6).trim();
+        if (payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (delta) out.textContent += delta;
+        } catch {}
+      }
+    }
+    meta.textContent = `backend=${backend} • ${Math.round(performance.now() - t0)} ms`;
+    refreshDashboard();
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  // Event wiring
+  document.getElementById('auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ok = await initSession(document.getElementById('auth-input').value.trim());
+    document.getElementById('auth-error').classList.toggle('hidden', ok);
+  });
+
+  document.getElementById('logout-btn').addEventListener('click', () => {
+    localStorage.removeItem(STORAGE_KEY);
+    adminKey = '';
+    document.getElementById('app-shell').classList.add('hidden');
+    document.getElementById('auth-gate').classList.remove('hidden');
+  });
+
+  document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => navigate(b.dataset.nav)));
+  document.getElementById('mobile-nav').addEventListener('change', (e) => navigate(e.target.value));
+  document.getElementById('refresh-btn').addEventListener('click', refreshDashboard);
+  document.getElementById('model-search').addEventListener('input', renderModels);
+
+  document.querySelectorAll('.model-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeModelFilter = btn.dataset.filter;
+      document.querySelectorAll('.model-filter-btn').forEach(b => {
+        const active = b === btn;
+        b.className = `model-filter-btn rounded-lg px-3 py-1.5 border ${
+          active ? 'border-yellow-500/40 bg-yellow-500/15 text-yellow-300' : 'border-[#1e2330] bg-[#0f1219] text-gray-300'
+        }`;
+      });
+      renderModels();
+    });
+  });
+
+  document.getElementById('create-key-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('new-key-name').value.trim();
+    if (!name) return;
+    const res = await fetch('/admin/keys', {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ name }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      document.getElementById('new-key-value').textContent = data.api_key;
+      document.getElementById('new-key-reveal').classList.remove('hidden');
+      document.getElementById('new-key-name').value = '';
+      await loadKeys();
+    }
+  });
+
+  // Boot
+  if (adminKey) {
+    initSession(adminKey);
+  } else {
+    document.getElementById('auth-gate').classList.remove('hidden');
+  }
+</script>
+</body>
+</html>
