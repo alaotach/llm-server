@@ -151,7 +151,7 @@ class GatewayStore:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT id, name, revoked
+                SELECT id, name, key_prefix, revoked
                 FROM api_keys
                 WHERE key_hash = ?
                 """,
@@ -159,7 +159,7 @@ class GatewayStore:
             ).fetchone()
         if not row or row["revoked"]:
             return None
-        return {"id": row["id"], "name": row["name"]}
+        return {"id": row["id"], "name": row["name"], "key_prefix": row["key_prefix"]}
 
     def record_request(
         self,
@@ -223,11 +223,13 @@ class GatewayStore:
                     (now, total_tokens, key_id),
                 )
 
-    def get_stats(self) -> dict[str, Any]:
-        """Return aggregate request and token counters."""
+    def get_stats(self, key_name: str | None = None) -> dict[str, Any]:
+        """Return aggregate request and token counters, optionally scoped to a key."""
+        where = "WHERE key_name = ?" if key_name is not None else ""
+        params = (key_name,) if key_name is not None else ()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT
                     COUNT(*) AS requests,
                     COALESCE(SUM(total_tokens), 0) AS total_tokens,
@@ -235,7 +237,9 @@ class GatewayStore:
                     COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                     COALESCE(AVG(latency_ms), 0) AS avg_latency_ms
                 FROM request_logs
-                """
+                {where}
+                """,
+                params,
             ).fetchone()
         return {
             "requests": int(row["requests"]),
@@ -245,19 +249,26 @@ class GatewayStore:
             "avg_latency_ms": round(float(row["avg_latency_ms"])),
         }
 
-    def get_activity(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Return recent request logs."""
+    def get_activity(
+        self, limit: int = 50, key_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return recent request logs, optionally scoped to a key."""
+        where = "WHERE key_name = ?" if key_name is not None else ""
+        params: tuple[Any, ...] = (
+            (key_name, limit) if key_name is not None else (limit,)
+        )
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT id, created_at, model, backend, status_code, latency_ms,
                        prompt_tokens, completion_tokens, total_tokens, key_name,
                        stream, country, client_ip, prompt_text, response_text
                 FROM request_logs
+                {where}
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (limit,),
+                params,
             ).fetchall()
         return [
             {

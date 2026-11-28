@@ -135,8 +135,8 @@ class GatewayOuterMiddleware:
             await response(scope, receive, send)
             return
 
-        # Allow managed sk-llm-* keys on /v1/* by translating to master G4F_API_KEY
-        if path.startswith("/v1/") and AppConfig.g4f_api_key:
+        # Allow managed sk-llm-* keys on /v1/* and /portal/* by translating to master G4F_API_KEY
+        if AppConfig.g4f_api_key:
             headers = list(scope.get("headers") or [])
             auth_val = ""
             for k, v in headers:
@@ -145,10 +145,14 @@ class GatewayOuterMiddleware:
                     break
             if auth_val.startswith("Bearer "):
                 token = auth_val[7:].strip()
-                if token != AppConfig.g4f_api_key:
+                if token == AppConfig.g4f_api_key:
+                    scope = dict(scope)
+                    scope["gateway_role"] = "admin"
+                elif path.startswith(("/v1/", "/portal/")):
                     key_meta = self.store.verify_key(token)
                     if key_meta:
                         scope = dict(scope)
+                        scope["gateway_role"] = "user"
                         scope["gateway_key"] = key_meta
                         new_headers = [
                             (k, v)
@@ -741,6 +745,45 @@ def build_app():
                 "total_g4f_models": len(g4f_models),
             }
         )
+
+    @g4f_app.get("/portal/me", tags=["portal"])
+    async def portal_me(request: Request):
+        """Return current caller role (admin or user) and key identity."""
+        role = request.scope.get("gateway_role", "admin")
+        key_meta = request.scope.get("gateway_key") or {}
+        if role == "user":
+            return JSONResponse(
+                {
+                    "role": "user",
+                    "name": key_meta.get("name", "API User"),
+                    "key_prefix": key_meta.get("key_prefix", ""),
+                }
+            )
+        return JSONResponse({"role": "admin", "name": "Admin", "key_prefix": "master"})
+
+    @g4f_app.get("/portal/stats", tags=["portal"])
+    async def portal_stats(request: Request):
+        """Return stats (global for admin, scoped to caller's key for users)."""
+        role = request.scope.get("gateway_role", "admin")
+        if role == "user":
+            key_meta = request.scope.get("gateway_key") or {}
+            return JSONResponse(store.get_stats(key_name=key_meta.get("name")))
+        return JSONResponse(store.get_stats())
+
+    @g4f_app.get("/portal/activity", tags=["portal"])
+    async def portal_activity(request: Request, limit: int = 50):
+        """Return recent logs (global for admin, scoped to caller's key for users)."""
+        role = request.scope.get("gateway_role", "admin")
+        if role == "user":
+            key_meta = request.scope.get("gateway_key") or {}
+            return JSONResponse(
+                {
+                    "activity": store.get_activity(
+                        limit=min(limit, 200), key_name=key_meta.get("name")
+                    )
+                }
+            )
+        return JSONResponse({"activity": store.get_activity(limit=min(limit, 200))})
 
     @g4f_app.get("/admin/stats", tags=["admin"])
     async def admin_stats():
